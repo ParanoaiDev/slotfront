@@ -21,11 +21,16 @@
     buyspin: $('#buyspin'), reroll: $('#reroll'), oddsbtn: $('#oddsbtn'), sound: $('#sound'), soundicon: $('#soundicon'),
     modal: $('#modal'), box: $('#modalbox'), menubtn: $('#menubtn'), menuicon: $('#menuicon'), gemicon: $('#gemicon'), crateicon: $('#crateicon'),
   };
-  el.canvas.width = 320; el.canvas.height = 240;
-  const ctx = el.canvas.getContext('2d');
+  // мир рисуется в 320×240, на экран — через камеру (зум, тряска) в 640×480
+  el.canvas.width = 640; el.canvas.height = 480;
+  const sctx = el.canvas.getContext('2d');
+  const wc = document.createElement('canvas'); wc.width = 320; wc.height = 240;
+  const ctx = wc.getContext('2d');
 
   let meta = null, run = null, mode = 'spin', busy = false, spinHeld = null;
   let battle = null, preview = null, demo = null, overAt = 0, acc = 0, T = 0, lastNow = 0, aliveFoes = -1;
+  let FT = 0, vbt = 0, fade = 0, fadeTo = 0, hitstop = 0;
+  const cam = { z: 1, cx: 160, slow: 0, fx: 160, fy: 180, bars: 0 };
   let modalClosable = false, modalOnClose = null;
   const shown = ['rifle', 'coins', 'mg'];
   const nb = [['mg', 'rpg'], ['rifle', 'medic'], ['coins', 'sniper']];
@@ -173,6 +178,37 @@
       }
     });
   }
+  // ---------- кадры анимации из одного спрайта ----------
+  const HIP = 0.7;
+  // шаг: ниже колена одна нога уходит вперёд и чуть вверх, опорная — назад
+  function legsC(src, lead, face) {
+    const w = src.width, h = src.height, hip = Math.round(h * HIP), knee = Math.min(h - 1, hip + 3);
+    const d = src.getContext('2d').getImageData(0, hip, w, h - hip).data;
+    let mn = w, mx = -1;
+    for (let y = 0; y < h - hip; y++) for (let i = 0; i < w; i++) if (d[(y * w + i) * 4 + 3] > 40) { if (i < mn) mn = i; if (i > mx) mx = i; }
+    const c = mk(w, h), x = c.getContext('2d');
+    if (mx < 0) { x.drawImage(src, 0, 0); return c; }
+    const mid = Math.round((mn + mx + 1) / 2), half = [[0, mid], [mid, w]];
+    const front = face > 0 ? 1 : 0, step = lead ? 1 - front : front;
+    const leg = (pi, dx, dy) => {
+      const a = half[pi][0], pw = half[pi][1] - a;
+      if (pw <= 0) return;
+      x.drawImage(src, a, hip, pw, knee - hip, a, hip + dy, pw, knee - hip);
+      x.drawImage(src, a, knee, pw, h - knee, a + dx, knee + dy, pw, h - knee);
+    };
+    leg(1 - step, -face, 0);
+    leg(step, face, -1);
+    x.drawImage(src, 0, 0, w, hip, 0, 0, w, hip);
+    return c;
+  }
+  // вдох: корпус на пиксель ниже, ноги на месте
+  function breathC(src) {
+    const w = src.width, h = src.height, hip = Math.round(h * HIP), c = mk(w, h), x = c.getContext('2d');
+    x.drawImage(src, 0, hip, w, h - hip, 0, hip, w, h - hip);
+    x.drawImage(src, 0, 0, w, hip, 0, 1, w, hip);
+    return c;
+  }
+  const darkC = (src) => pixels(src, (p) => { for (let i = 0; i < p.length; i += 4) { p[i] = p[i] * 0.6 + 12; p[i + 1] = p[i + 1] * 0.58 + 10; p[i + 2] = p[i + 2] * 0.55 + 8; } });
   const SPR = [{}, {}];
   let thumbs = [{}, {}];
   const skinPv = {};
@@ -188,7 +224,11 @@
       else if (A.spr[alt]) { img = flipC(A.spr[alt]); tip = [man[alt].w - 1 - man[alt].tip[0], man[alt].tip[1]]; }
       else return;
       if (team === 0) img = skinC(img, skin);
-      SPR[team][t] = { img, w: img.width, h: img.height, tip, white: whiteC(img), ol2: outlineC(img, OLC[team][0]), ol3: outlineC(img, OLC[team][1]), wreck: L.UNITS[t].vehicle ? wreckC(img) : null };
+      const veh = !!L.UNITS[t].vehicle, face = team === 0 ? 1 : -1;
+      const fr = (c) => ({ img: c, white: whiteC(c), ol2: outlineC(c, OLC[team][0]), ol3: outlineC(c, OLC[team][1]) });
+      const S = { img, w: img.width, h: img.height, tip, base: fr(img), wreck: veh ? wreckC(img) : null };
+      if (!veh) { S.run = [fr(legsC(img, 0, face)), fr(legsC(img, 1, face))]; S.breath = fr(breathC(img)); S.dark = darkC(img); }
+      SPR[team][t] = S;
     });
   }
   const thumb = (team, t) => thumbs[team][t] || (thumbs[team][t] = SPR[team][t] ? SPR[team][t].img.toDataURL() : '');
@@ -232,6 +272,7 @@
     UI.crate = crateC().toDataURL();
     STAR = [pixC(PIX.s5), pixC(PIX.s5, { y: '#ff6a4a' })];
     STAR.sh = pixC(PIX.s5, { y: '#0b0e07' });
+    COV.bags = [0, 1, 2].map(bagsC); COV.block = [0, 1, 2].map(blockC);
   }
   const starsHtml = (lv, team) => (lv > 1 ? '<span class="stars">' + ('<img class="s px" src="' + (team ? UI.s5e : UI.s5) + '" alt="">').repeat(lv - 1) + '</span>' : '');
   const img = (src, cls) => `<img class="px ${cls || ''}" src="${src}" alt="">`;
@@ -299,9 +340,13 @@
     horn: () => { tone('sawtooth', 220, 220, 0.18, 0.05); tone('sawtooth', 294, 294, 0.32, 0.05, 0.16); },
     die: () => noise(0.12, 0.08, 'lowpass', 800, 200, 1),
     crate: () => { for (let i = 0; i < 7; i++) noise(0.07, 0.12, 'bandpass', 900 + i * 120, 500, 3, i * 0.19); },
+    thud: () => { tone('sine', 110, 45, 0.12, 0.16); noise(0.08, 0.07, 'lowpass', 500, 150, 1); },
+    ping: () => tone('sine', 2600 + Math.random() * 900, 1500, 0.14, 0.03),
+    crit: () => { tone('square', 1500, 2200, 0.05, 0.035); noise(0.06, 0.07, 'highpass', 3000, 5000, 1); },
+    slow: () => { tone('sine', 160, 38, 1.1, 0.3); noise(1.0, 0.12, 'lowpass', 900, 80, 0.7, 0, 0.05); },
     reveal: () => { notes('square', [784, 988, 1175, 1568], 0.06, 0.2, 0.06); noise(0.4, 0.08, 'highpass', 4000, 8000, 0.7); },
   };
-  const THR = { tick: 0.035, rifle: 0.045, mg: 0.07, car: 0.08, sniper: 0.08, boom: 0.07, bigboom: 0.1, die: 0.08, heal: 0.3, coin: 0.08, rocket: 0.1, cannon: 0.1, whistle: 0.15 };
+  const THR = { tick: 0.035, rifle: 0.045, mg: 0.07, car: 0.08, sniper: 0.08, boom: 0.07, bigboom: 0.1, die: 0.08, heal: 0.3, coin: 0.08, rocket: 0.1, cannon: 0.1, whistle: 0.15, thud: 0.06, ping: 0.09, crit: 0.06 };
   const lastS = {};
   function sfx(n) {
     if (!meta || !meta.sound || !AC || AC.state !== 'running' || !SFX[n]) return;
@@ -334,6 +379,7 @@
   function resetFx() {
     parts.length = 0; bullets.length = 0; projs.length = 0; bombs.length = 0; emitters.length = 0; flashes.length = 0;
     jet = null; shake = 0; flash = 0; dctx.clearRect(0, 0, 320, 240);
+    pops.length = 0; cam.slow = 0; hitstop = 0;
   }
   const sprOf = (u) => SPR[u.team][u.t];
   function tipOf(u) { const S = sprOf(u); return { x: Math.round(u.x - S.w / 2) + S.tip[0], y: Math.round(u.y - S.h) + S.tip[1] }; }
@@ -382,13 +428,222 @@
       if (e.left > 4) part('fire', x + (rnd() - 0.5) * (big ? 12 : 6), y + 3, (rnd() - 0.5) * 6, -12 - rnd() * 10, 0.25 + rnd() * 0.2, 1);
     } });
   }
+  // ---------- состояние бойца для отрисовки (логика его не читает) ----------
+  const fxOf = (u) => u.fx || (u.fx = { hitT: -9, kdir: 0, kbig: false, die: null, inB: null, pop: null, run: null, exit: -1, cheer: -1, exh: 0 });
+  function unitX(u) {
+    const F = u.fx;
+    let x = u.x;
+    if (!F) return x;
+    if (F.run) { const k = (FT - F.run.t0) / F.run.dur; if (k < 1) x = lerp(F.run.x0, u.x, Math.max(0, k)); }
+    if (F.exit >= 0 && FT > F.exit) x += (FT - F.exit) * 90;
+    return x;
+  }
+  // последний павший в команде — замедление и наезд камеры
+  function lastStand(u) {
+    if (mode !== 'battle' || !battle) return;
+    const left = battle.units.some((o) => o !== u && o.team === u.team && !(o.fx && o.fx.die) && (o.alive || (o.fx && o.fx.inB)) && (u.team === 1 || !o.medic));
+    if (left) return;
+    cam.slow = 1.05; cam.fx = u.x; cam.fy = u.y - 12;
+    sfx('slow'); haptic('impact', 'heavy');
+  }
+  function startDeath(u, blast, bl) {
+    const F = fxOf(u);
+    if (F.die) return;
+    const S = sprOf(u);
+    F.inB = null;
+    if (u.vehicle) {
+      const by = bodyOf(u).y;
+      F.die = { t0: FT, veh: true };
+      explode(u.x, by, u.t === 'tank' ? 40 : 28, u.t === 'tank', true);
+      wreckEmitter(u.x, by - 4, u.t === 'tank');
+      for (let i = 0; i < 4; i++) part('debris', u.x + (rnd() - 0.5) * 10, by, (rnd() - 0.5) * 130, -70 - rnd() * 90, 1.3, 2, { floor: u.y + rnd() * 6, col: i % 2 ? '#2a2d26' : '#4b5240' });
+      emitters.push({ left: 0.55, acc: 0, every: 0.26, fn: () => explode(u.x + (rnd() - 0.5) * S.w * 0.5, by - 2, 12, false, false) });
+      hitstop = Math.max(hitstop, 0.07);
+    } else if (blast) {
+      // взрыв подбрасывает и крутит
+      const dir = Math.sign(u.x - blast.x) || -u.face;
+      F.die = { mode: 'fly', t0: FT, cx: u.x, cy: u.y - S.h / 2, vx: dir * (30 + rnd() * 45), vy: -(85 + rnd() * 70), ang: 0, spin: dir * (8 + rnd() * 7), hits: 0, landed: false, gy: u.y };
+      sfx('die');
+    } else {
+      // пуля: падает навзничь по ходу выстрела
+      const dir = bl ? Math.sign(bl.x1 - bl.x0) || -u.face : -u.face;
+      F.die = { mode: 'fall', t0: FT, px: u.x, py: u.y, ang: 0, dir, push: bl && bl.crit ? 6 : 2, landed: false, gy: u.y };
+      if (bl && bl.crit) hitstop = Math.max(hitstop, 0.04);
+      sfx('die');
+    }
+    lastStand(u);
+  }
+  function land(u, d, S) {
+    d.landed = true; d.tl = FT;
+    const side = d.mode === 'fall' ? d.dir : Math.sin(d.ang) >= 0 ? 1 : -1;
+    if (d.mode === 'fall') d.cx = d.px + side * (S.h / 2);
+    d.ang = side * (Math.PI / 2);
+    d.cy = d.gy - Math.round(S.w * 0.27);
+    dctx.globalAlpha = 0.12; dctx.fillStyle = '#2a2018'; dctx.fillRect(Math.round(d.cx - S.h * 0.3), Math.round(d.gy - 1), Math.round(S.h * 0.6), 2); dctx.globalAlpha = 1;
+    for (let i = 0; i < 5; i++) part('dust', d.cx + (rnd() - 0.5) * S.h * 0.8, d.gy - 1, (rnd() - 0.5) * 26, -rnd() * 6, 0.45 + rnd() * 0.3, 1 + ((rnd() * 2) | 0));
+    sfx('thud');
+  }
+  function updateUnitsFx(dt) {
+    const b = mode !== 'spin' && battle ? battle : preview;
+    if (!b) return;
+    for (const u of b.units) {
+      const S = sprOf(u);
+      if (!S) continue;
+      const F = u.fx;
+      if (u.vehicle && !(F && F.die)) {
+        const G = fxOf(u);
+        const mv = (mode === 'battle' && u.moving && u.alive) || (G.run && FT < G.run.t0 + G.run.dur) || (G.exit >= 0 && FT > G.exit);
+        G.exh += dt;
+        if (G.exh > (mv ? 0.08 : 0.45)) { G.exh = 0; part('smoke', unitX(u) - u.face * S.w * 0.46, u.y - 6, -u.face * (5 + rnd() * 8), -4 - rnd() * 5, 0.6 + rnd() * 0.4, 1, { a: 0.32, col: '#6d6a64' }); }
+      }
+      const d = F && F.die;
+      if (!d || d.landed || d.veh) continue;
+      if (d.mode === 'fall') {
+        const k = Math.min(1, (FT - d.t0) / 0.32);
+        d.ang = d.dir * (Math.PI / 2) * k * k;
+        d.px = u.x + d.dir * d.push * k;
+        d.py = d.gy - Math.round(S.w * 0.27) * k;
+        if (k >= 1) land(u, d, S);
+      } else {
+        d.vy += 430 * dt; d.cx += d.vx * dt; d.cy += d.vy * dt; d.ang += d.spin * dt;
+        const ca = Math.abs(Math.cos(d.ang)), sa = Math.abs(Math.sin(d.ang));
+        const floor = d.gy - (ca * S.h * 0.5 + sa * S.w * 0.27);
+        if (d.cy >= floor && d.vy > 0) {
+          d.cy = floor; d.hits++;
+          if (d.hits >= 2 || d.vy < 70) land(u, d, S);
+          else { d.vy *= -0.3; d.vx *= 0.5; d.spin *= 0.45; part('dust', d.cx, d.gy - 1, 0, -3, 0.4, 2); }
+        }
+      }
+    }
+  }
+
+  // ---------- укрытия ----------
+  const COV = {};
+  function bagsC(st) {
+    const c = mk(25, 12), x = c.getContext('2d');
+    const bag = (a, b) => {
+      x.fillStyle = '#4a3b22'; x.fillRect(a + 1, b, 5, 4); x.fillRect(a, b + 1, 7, 2);
+      x.fillStyle = '#b89a5e'; x.fillRect(a + 1, b + 1, 5, 2);
+      x.fillStyle = '#dcc48c'; x.fillRect(a + 2, b + 1, 3, 1);
+      x.fillStyle = '#8a7142'; x.fillRect(a + 1, b + 2, 5, 1);
+    };
+    if (st === 2) { bag(1, 8); bag(9, 8); bag(16, 9); x.fillStyle = '#8a7142'; x.fillRect(0, 11, 25, 1); return c; }
+    [0, 6, 12, 18].forEach((a) => bag(a, 8));
+    if (st === 0) { [3, 9, 15].forEach((a) => bag(a, 5)); bag(6, 2); bag(12, 2); }
+    else { bag(3, 5); bag(9, 5); x.fillStyle = '#b89a5e'; x.fillRect(16, 7, 2, 1); x.fillRect(19, 6, 1, 1); }
+    return c;
+  }
+  function blockC(st) {
+    const c = mk(22, 13), x = c.getContext('2d');
+    const R = (col, a, b, w, h) => { x.fillStyle = col; x.fillRect(a, b, w, h); };
+    if (st === 2) { R('#2e2e2a', 1, 9, 20, 4); R('#8d8d86', 2, 10, 7, 2); R('#a3a39a', 12, 10, 6, 2); R('#6d6d66', 3, 12, 15, 1); return c; }
+    R('#2e2e2a', 3, 0, 16, 13); R('#2e2e2a', 0, 5, 22, 8);
+    R('#a3a39a', 4, 1, 14, 11); R('#a3a39a', 1, 6, 20, 6);
+    R('#c9c9bf', 4, 1, 14, 1); R('#77776f', 1, 11, 20, 1);
+    for (let i = 0; i < 7; i++) R(i % 2 ? '#1f1f1c' : '#e8c229', 4 + i * 2, 3, 2, 2);
+    if (st === 1) { x.clearRect(14, 0, 8, 4); R('#2e2e2a', 14, 4, 4, 1); R('#5d5d57', 7, 7, 1, 3); R('#5d5d57', 8, 9, 1, 2); R('#5d5d57', 15, 8, 2, 1); }
+    return c;
+  }
+  function drawCover(c) {
+    const set = COV[c.kind];
+    if (!set) return;
+    const im = set[c.hp <= 0 ? 2 : c.hp < c.maxHp * 0.5 ? 1 : 0];
+    ctx.drawImage(im, Math.round(c.x - im.width / 2), Math.round(c.y - im.height));
+  }
+  function coverFx(c, dead) {
+    const col = c.kind === 'block' ? '#a3a39a' : '#b89a5e';
+    for (let i = 0; i < (dead ? 16 : 5); i++) {
+      const a = -Math.PI * rnd(), s = 20 + rnd() * (dead ? 75 : 40);
+      part('debris', c.x + (rnd() - 0.5) * 16, c.y - 6, Math.cos(a) * s, Math.sin(a) * s - 10, 0.8 + rnd() * 0.6, dead && i % 3 === 0 ? 2 : 1, { floor: c.y - 1 + rnd() * 6, col });
+    }
+    for (let i = 0; i < (dead ? 9 : 3); i++) part('dust', c.x + (rnd() - 0.5) * 14, c.y - 4, (rnd() - 0.5) * 30, -rnd() * 14, 0.6 + rnd() * 0.5, 2);
+    if (dead) sfx('thud');
+  }
+
+  // ---------- цифры урона (пиксельный шрифт 3×5) ----------
+  const GL = {
+    '0': ['111', '101', '101', '101', '111'], '1': ['110', '010', '010', '010', '111'], '2': ['111', '001', '111', '100', '111'],
+    '3': ['111', '001', '011', '001', '111'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '111', '001', '111'],
+    '6': ['111', '100', '111', '101', '111'], '7': ['111', '001', '010', '010', '010'], '8': ['111', '101', '111', '101', '111'],
+    '9': ['111', '101', '111', '001', '111'], '+': ['000', '010', '111', '010', '000'], '!': ['010', '010', '010', '000', '010'],
+  };
+  const txtCache = new Map();
+  function txtC(s, col) {
+    const k = s + col;
+    let c = txtCache.get(k);
+    if (c) return c;
+    if (txtCache.size > 400) txtCache.clear();
+    c = mk(s.length * 4 + 2, 8);
+    const x = c.getContext('2d');
+    const put = (ox, oy, fill) => {
+      x.fillStyle = fill;
+      for (let i = 0; i < s.length; i++) {
+        const g = GL[s[i]];
+        if (!g) continue;
+        for (let r = 0; r < 5; r++) for (let q = 0; q < 3; q++) if (g[r][q] === '1') x.fillRect(1 + i * 4 + q + ox, 1 + r + oy, 1, 1);
+      }
+    };
+    [[-1, 0], [1, 0], [0, -1], [0, 1], [1, 1]].forEach(([a, b]) => put(a, b, '#0b0e07'));
+    put(0, 0, col);
+    txtCache.set(k, c);
+    return c;
+  }
+  const pops = [];
+  // d — урон врагу, h — урон нам, c — крит, b — крупный взрыв, g — лечение
+  const POP = { d: ['#fff3d6', 1], h: ['#ff9a8a', 1], c: ['#ffd84a', 2], b: ['#ffb43a', 2], g: ['#8ef07c', 1] };
+  function popNum(u, val, kind) {
+    if (!(val >= 0.5)) return;
+    const S = sprOf(u);
+    if (!S) return;
+    const F = fxOf(u), p0 = F.pop;
+    // частые попадания по одной цели складываются в одно растущее число
+    if (p0 && p0.kind === kind && FT - p0.born < 0.3 && pops.indexOf(p0) >= 0) { p0.val += val; p0.born = FT; if (p0.t > 0.1) p0.t = 0.1; return; }
+    const big = kind === 'b';
+    const p = { x: unitX(u) + (rnd() - 0.5) * (big ? 22 : 6), y: u.y - S.h - 2 - (big ? rnd() * 12 : 0), val, kind, t: 0, born: FT, life: POP[kind][1] > 1 ? 0.9 : 0.7 };
+    pops.push(p); F.pop = p;
+    if (pops.length > 70) pops.shift();
+  }
+  function drawPops() {
+    for (const p of pops) {
+      const cfg = POP[p.kind], v = Math.round(p.val);
+      const im = txtC((p.kind === 'g' ? '+' : '') + v + (p.kind === 'c' ? '!' : ''), cfg[0]);
+      const sc = cfg[1], rise = p.t < 0.1 ? p.t * 70 : 7 + (p.t - 0.1) * 9;
+      ctx.globalAlpha = p.t > p.life - 0.2 ? Math.max(0, (p.life - p.t) / 0.2) : 1;
+      ctx.drawImage(im, Math.round(p.x - (im.width * sc) / 2), Math.round(p.y - rise - im.height * sc), im.width * sc, im.height * sc);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const shadows = {};
+  function shadowC(w) {
+    w = Math.max(4, Math.round(w));
+    if (shadows[w]) return shadows[w];
+    const c = mk(w, 3), x = c.getContext('2d');
+    x.fillStyle = '#000'; x.fillRect(1, 0, w - 2, 3); x.fillRect(0, 1, w, 1);
+    return (shadows[w] = c);
+  }
+  function drawShadow(u) {
+    const S = sprOf(u);
+    if (!S) return;
+    const d = u.fx && u.fx.die;
+    if (d && d.landed) return;
+    let x = unitX(u), w = u.vehicle ? S.w * 0.82 : S.w * 0.56;
+    if (d && d.mode === 'fly') { x = d.cx; w *= clamp(1 - (d.gy - d.cy) / 90, 0.35, 1); }
+    else if (d && d.mode === 'fall') x = d.px;
+    const im = shadowC(w);
+    ctx.drawImage(im, Math.round(x - im.width / 2), Math.round(u.y - 2));
+  }
   function onEvent(e) {
     switch (e.k) {
       case 'shot': {
-        const a = tipOf(e.u), b = bodyOf(e.t);
-        const x1 = b.x + (rnd() - 0.5) * 4, y1 = b.y + (rnd() - 0.5) * 6;
-        bullets.push({ x0: a.x, y0: a.y, x1, y1, t: 0, dur: Math.max(0.04, Math.hypot(x1 - a.x, y1 - a.y) / 520), big: e.u.t === 'sniper' });
+        const a = tipOf(e.u);
+        let x1, y1;
+        if (e.cv) { x1 = e.cv.x + (rnd() - 0.5) * 8; y1 = e.cv.y - 6 - rnd() * 3; }
+        else { const b = bodyOf(e.t); x1 = b.x + (rnd() - 0.5) * 4; y1 = b.y + (rnd() - 0.5) * 6; }
+        const bl = { x0: a.x, y0: a.y, x1, y1, t: 0, dur: Math.max(0.04, Math.hypot(x1 - a.x, y1 - a.y) / 520), big: e.u.t === 'sniper', crit: !!e.crit, tgt: e.t, dmg: e.dmg || 0, cv: e.cv || null, kill: false };
+        bullets.push(bl);
+        fxOf(e.t).inB = bl;
         if (!e.u.vehicle) casing(e.u);
+        if (!e.u.vehicle && rnd() < 0.5) part('smoke', a.x + e.u.face * 2, a.y, e.u.face * 8, -5, 0.3 + rnd() * 0.2, 1, { a: 0.28, grow: 1.6 });
         if (e.u.t === 'sniper') part('smoke', a.x, a.y, e.u.face * 6, -4, 0.5, 1, { a: 0.4 });
         sfx(e.u.t === 'mg' ? 'mg' : e.u.t === 'sniper' ? 'sniper' : e.u.t === 'car' ? 'car' : 'rifle');
         break;
@@ -398,6 +653,7 @@
         projs.push({ kind: e.k, x0: a.x, y0: a.y, tgt: e.t, tx: b.x, ty: b.y, t: 0, dur: e.eta, x: a.x, y: a.y, dx: e.u.face, trail: 0 });
         if (e.k === 'shell') {
           for (let i = 0; i < 6; i++) part('smoke', a.x + e.u.face * 3, a.y, e.u.face * (10 + rnd() * 20), (rnd() - 0.5) * 10, 0.7 + rnd() * 0.4, 2);
+          for (let i = 0; i < 5; i++) part('dust', e.u.x + e.u.face * (8 + rnd() * 14), e.u.y - 1, e.u.face * (10 + rnd() * 20), -rnd() * 6, 0.5 + rnd() * 0.3, 2);
           flashAt(a.x + e.u.face * 3, a.y, 5); shake = Math.max(shake, 0.12); sfx('cannon');
         } else {
           for (let i = 0; i < 4; i++) part('smoke', a.x - e.u.face * 14, a.y + 1, -e.u.face * (14 + rnd() * 16), (rnd() - 0.5) * 8, 0.6, 1, { a: 0.45 });
@@ -406,13 +662,22 @@
         break;
       }
       case 'boom': explode(e.x, e.y - 4, e.r, !!e.big, !!e.shell); break;
-      case 'heal': part('plus', e.t.x + (rnd() - 0.5) * 6, e.t.y - sprOf(e.t).h + 4, 0, -14, 0.7, 1); sfx('heal'); break;
-      case 'die': {
-        const b = bodyOf(e.u);
-        if (e.u.vehicle) { explode(e.u.x, b.y, e.u.t === 'tank' ? 40 : 28, e.u.t === 'tank', true); wreckEmitter(e.u.x, b.y - 4, e.u.t === 'tank'); }
-        else { for (let i = 0; i < 6; i++) part('dust', e.u.x + (rnd() - 0.5) * 8, e.u.y - 1, (rnd() - 0.5) * 20, -rnd() * 6, 0.5 + rnd() * 0.4, 1 + ((rnd() * 2) | 0)); sfx('die'); }
+      case 'hurt': {
+        const F = fxOf(e.u);
+        F.hitT = FT; F.flashA = 0.8; F.kdir = Math.sign(e.u.x - e.x) || 1; F.kbig = true;
+        popNum(e.u, e.dmg, e.u.team === 1 ? (e.dmg >= 40 ? 'b' : 'd') : 'h');
         break;
       }
+      case 'heal': part('plus', e.t.x + (rnd() - 0.5) * 6, e.t.y - sprOf(e.t).h + 4, 0, -14, 0.7, 1); popNum(e.t, e.amt || 0, 'g'); sfx('heal'); break;
+      case 'die': {
+        const F = fxOf(e.u);
+        // смерть от пули показываем, когда пуля долетит
+        if (!e.blast && F.inB && bullets.indexOf(F.inB) >= 0) F.inB.kill = true;
+        else startDeath(e.u, e.blast);
+        break;
+      }
+      case 'coverhit': coverFx(e.c, false); break;
+      case 'coverdie': coverFx(e.c, true); break;
       case 'jet': jet = { t: 0, dur: 1.7, tr: 0 }; sfx('jet'); break;
       case 'bombfall': bombs.push({ x: e.x, y: e.y, t: 0, dur: e.eta }); sfx('whistle'); break;
       default: break;
@@ -459,7 +724,28 @@
       parts[w++] = p;
     }
     parts.length = w;
-    for (let i = bullets.length - 1; i >= 0; i--) { const b = bullets[i]; b.t += dt; if (b.t >= b.dur) { sparks(b.x1, b.y1, 2); bullets.splice(i, 1); } }
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const b = bullets[i];
+      b.t += dt;
+      if (b.t < b.dur) continue;
+      bullets.splice(i, 1);
+      if (b.cv) {
+        for (let j = 0; j < 3; j++) part('debris', b.x1, b.y1, -Math.sign(b.x1 - b.x0) * (8 + rnd() * 22), -10 - rnd() * 30, 0.5 + rnd() * 0.3, 1, { floor: b.cv.y - 1, col: b.cv.kind === 'block' ? '#c9c9bf' : '#dcc48c' });
+        part('dust', b.x1, b.y1, (rnd() - 0.5) * 10, -6, 0.4, 1);
+        sfx('ping');
+      } else sparks(b.x1, b.y1, b.crit ? 5 : 2);
+      const u = b.tgt;
+      if (!u) continue;
+      const F = fxOf(u);
+      if (F.inB === b) F.inB = null;
+      if (FT - F.hitT > 0.09) { F.hitT = FT; F.flashA = clamp(b.dmg / (u.maxHp * 0.12), 0.3, 0.8); }
+      F.kdir = Math.sign(b.x1 - b.x0) || 1; F.kbig = b.crit;
+      popNum(u, b.dmg, b.crit ? 'c' : u.team === 1 ? 'd' : 'h');
+      if (b.crit) sfx('crit');
+      if (b.kill) startDeath(u, null, b);
+    }
+    for (let i = pops.length - 1; i >= 0; i--) { pops[i].t += dt; if (pops[i].t > pops[i].life) pops.splice(i, 1); }
+    updateUnitsFx(dt);
     for (let i = projs.length - 1; i >= 0; i--) {
       const p = projs[i];
       p.t += dt;
@@ -507,54 +793,80 @@
     ctx.fillRect(cx - s, cy, 2 * s + 1, 1);
     ctx.fillRect(cx, cy - s, 1, 2 * s + 1);
   }
-  function drawUnit(u, bt, live) {
-    const S = sprOf(u);
-    if (!S) return;
-    const bx = Math.round(u.x - S.w / 2), by = Math.round(u.y - S.h);
-    if (!u.alive) {
-      if (u.vehicle) { ctx.drawImage(S.wreck, bx, by); return; }
-      const d = bt - u.deadAt;
-      if (d > 2.4) return;
-      ctx.save();
-      ctx.globalAlpha = clamp(d > 1.6 ? 1 - (d - 1.6) / 0.8 : 1, 0, 1);
-      ctx.translate(Math.round(u.x), Math.round(u.y));
-      ctx.rotate(-u.face * (Math.PI / 2) * Math.min(1, d / 0.25));
-      ctx.drawImage(S.img, Math.round(-S.w / 2), -S.h);
-      ctx.restore();
+  function drawDead(u, S, F) {
+    const d = F.die;
+    if (d.veh) {
+      const k = FT - d.t0, hop = k < 0.42 ? Math.round(Math.sin((k / 0.42) * Math.PI) * 7) : 0;
+      ctx.drawImage(S.wreck, Math.round(u.x - S.w / 2), Math.round(u.y - S.h) - hop);
       return;
     }
-    let ox = 0, oy = 0, alpha = 1;
-    if (live) {
-      if (u.moving) oy = Math.floor(bt * (u.vehicle ? 12 : 7) + u.id * 0.37) % 2 ? -1 : 0;
-      if (bt - u.shotAt < 0.07 && !u.medic) ox = -u.face * (u.t === 'tank' ? 2 : 1);
+    ctx.save();
+    if (d.landed) {
+      const age = FT - d.tl;
+      if (age > 2) { ctx.restore(); return; }
+      ctx.globalAlpha = age < 1.2 ? 1 : 1 - (age - 1.2) / 0.8;
+      ctx.translate(Math.round(d.cx), Math.round(d.cy)); ctx.rotate(d.ang);
+      ctx.drawImage(S.dark, -Math.round(S.w / 2), -Math.round(S.h / 2));
+    } else if (d.mode === 'fall') {
+      ctx.translate(Math.round(d.px), Math.round(d.py)); ctx.rotate(d.ang);
+      ctx.drawImage(S.base.img, -Math.round(S.w / 2), -S.h);
     } else {
-      if (!u.vehicle) oy = (bt * 0.9 + u.id * 0.37) % 1 < 0.4 ? -1 : 0;
-      if (u.spawnAt !== undefined) {
-        const d = T - u.spawnAt;
-        if (d < 0) return;
-        if (d < 0.32) { const p = d / 0.32; oy -= Math.round((1 - p) * (1 - p) * 22); alpha = Math.min(1, p * 2.5); }
-      }
+      ctx.translate(Math.round(d.cx), Math.round(d.cy)); ctx.rotate(d.ang);
+      ctx.drawImage(S.base.img, -Math.round(S.w / 2), -Math.round(S.h / 2));
     }
-    const x = bx + ox, y = by + oy;
-    if (alpha < 1) ctx.globalAlpha = alpha;
-    if (u.lv >= 2) ctx.drawImage(u.lv >= 3 ? S.ol3 : S.ol2, x - 1, y - 1);
-    ctx.drawImage(S.img, x, y);
-    if (live && bt - u.hitAt < 0.06) { ctx.globalAlpha = 0.7; ctx.drawImage(S.white, x, y); }
-    ctx.globalAlpha = 1;
-    if (live && !u.medic && !u.proj && bt - u.shotAt < 0.055) muzzle(x + S.tip[0], y + S.tip[1], u);
-    if (live && u.proj && bt - u.shotAt < 0.08) muzzle(x + S.tip[0], y + S.tip[1], u);
+    ctx.restore();
   }
-  function drawMarks(u, live) {
+  function drawUnit(u, tt, live) {
     const S = sprOf(u);
     if (!S) return;
-    if (!live && u.spawnAt !== undefined && T - u.spawnAt < 0.32) return;
-    const top = Math.round(u.y - S.h) - 2;
+    const F = fxOf(u);
+    if (F.die) { drawDead(u, S, F); return; }
+    const fight = live && mode === 'battle';
+    let moving = fight && u.alive && u.moving;
+    if (F.run) {
+      if (FT < F.run.t0 + F.run.dur) moving = true;
+      else if (!F.run.done) { F.run.done = true; spawnPuff(u, 0, F.run.gold); }
+    }
+    if (F.exit >= 0 && FT > F.exit) moving = true;
+    let fr = S.base, ox = 0, oy = 0;
+    const ph = tt + u.id * 0.37;
+    if (u.vehicle) { if (moving) oy = Math.floor(ph * 12) % 2 ? -1 : 0; }
+    else if (moving) {
+      const f = Math.floor(ph * (fight ? 8 : 11)) % 4;
+      fr = f === 0 ? S.run[0] : f === 2 ? S.run[1] : S.base;
+      if (f % 2) oy = -1;
+    } else if (F.cheer >= 0 && FT >= F.cheer) {
+      const k = FT - F.cheer;
+      oy = -Math.round(Math.abs(Math.sin(k * 9)) * 4);
+      if (oy < -1) fr = S.run[Math.floor(k * 3) % 2];
+    } else if ((tt * 0.7 + u.id * 0.29) % 1 < 0.4) fr = S.breath;
+    if (fight && tt - u.shotAt < 0.07 && !u.medic) ox = -u.face * (u.t === 'tank' ? 2 : 1);
+    if (FT - F.hitT < 0.1) ox += F.kdir * (F.kbig ? 2 : 1);
+    const x = Math.round(unitX(u) - S.w / 2) + ox, y = Math.round(u.y - S.h) + oy;
+    if (u.lv >= 2) ctx.drawImage(u.lv >= 3 ? fr.ol3 : fr.ol2, x - 1, y - 1);
+    ctx.drawImage(fr.img, x, y);
+    if (FT - F.hitT < 0.07) { ctx.globalAlpha = F.flashA || 0.75; ctx.drawImage(fr.white, x, y); ctx.globalAlpha = 1; }
+    if (fight && !u.medic && tt - u.shotAt < (u.proj ? 0.08 : 0.055)) muzzle(x + S.tip[0], y + S.tip[1], u);
+  }
+  function drawMarks(u) {
+    const S = sprOf(u);
+    if (!S) return;
+    const F = u.fx;
+    if (F && F.run && FT < F.run.t0 + F.run.dur) return;
+    if (F && F.exit >= 0 && FT > F.exit) return;
+    const ux = unitX(u), top = Math.round(u.y - S.h) - 2;
+    // начало штурма: враги замечают атаку
+    if (u.team === 1 && mode === 'battle' && battle && vbt < 0.9) {
+      if (battle.fx0 === undefined) battle.fx0 = Math.min.apply(null, battle.units.filter((o) => o.team === 1).map((o) => o.x));
+      const k = u.x > battle.fx0 + 14 ? -1 : vbt - (u.y - 150) * 0.004;
+      if (k > 0 && k < 0.7) { const im = txtC('!', '#ff5d4a'), j = k < 0.12 ? Math.round((0.12 - k) * 40) : 0; ctx.drawImage(im, Math.round(ux - im.width), top - 22 - j, im.width * 2, im.height * 2); }
+    }
     if (u.lv >= 2) {
-      const n = u.lv - 1, w = n * 6 - 1, x0 = Math.round(u.x - w / 2);
+      const n = u.lv - 1, w = n * 6 - 1, x0 = Math.round(ux - w / 2);
       for (let i = 0; i < n; i++) { ctx.drawImage(STAR.sh, x0 + i * 6 + 1, top - 4); ctx.drawImage(STAR[u.team], x0 + i * 6, top - 5); }
     }
-    if (live && u.hp < u.maxHp) {
-      const w = u.vehicle ? (u.t === 'tank' ? 30 : 20) : 12, x0 = Math.round(u.x - w / 2), y0 = top - (u.lv >= 2 ? 8 : 1);
+    if (u.alive && u.hp < u.maxHp) {
+      const w = u.vehicle ? (u.t === 'tank' ? 30 : 20) : 12, x0 = Math.round(ux - w / 2), y0 = top - (u.lv >= 2 ? 8 : 1);
       ctx.fillStyle = '#0b0e07'; ctx.fillRect(x0 - 1, y0 - 1, w + 2, 3);
       ctx.fillStyle = u.team ? '#e2483a' : '#5fd35a'; ctx.fillRect(x0, y0, Math.max(1, Math.round((w * u.hp) / u.maxHp)), 1);
     }
@@ -563,8 +875,8 @@
     for (const b of bullets) {
       const k = clamp(b.t / b.dur, 0, 1), x = lerp(b.x0, b.x1, k), y = lerp(b.y0, b.y1, k);
       const dx = b.x1 - b.x0, dy = b.y1 - b.y0, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
-      ctx.fillStyle = b.big ? '#fff6d0' : '#ffe27a';
-      for (let i = 0; i < (b.big ? 7 : 3); i++) ctx.fillRect(Math.round(x - ux * i), Math.round(y - uy * i), 1, 1);
+      ctx.fillStyle = b.big || b.crit ? '#fff6d0' : '#ffe27a';
+      for (let i = 0; i < (b.big ? 7 : b.crit ? 5 : 3); i++) ctx.fillRect(Math.round(x - ux * i), Math.round(y - uy * i), 1, 1);
     }
   }
   function drawProjs() {
@@ -640,26 +952,77 @@
     ctx.globalAlpha = 1;
     ctx.drawImage(im, Math.round(p.x - im.width / 2), Math.round(p.y - im.height / 2));
   }
+  function depthOf(it) {
+    if (it.kind) return it.y;
+    const d = it.fx && it.fx.die;
+    return d && (d.landed || d.veh) ? it.y - 1000 : it.y;
+  }
+  const items = [];
   function draw() {
-    const live = mode === 'battle' && !!battle;
-    const b = live ? battle : preview, bt = live ? battle.time : T;
-    let sx = 0, sy = 0;
-    if (shake > 0) { const m = Math.min(3, Math.ceil(shake * 8)); sx = Math.round((rnd() * 2 - 1) * m); sy = Math.round((rnd() * 2 - 1) * m * 0.6); }
+    const live = mode !== 'spin' && !!battle;
+    const b = live ? battle : preview, tt = live ? vbt : T;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#0b0e07'; ctx.fillRect(0, 0, 320, 240);
-    ctx.setTransform(1, 0, 0, 1, sx, sy);
     const bg = A.bg[bgKey()];
     if (bg) ctx.drawImage(bg, 0, 0);
     ctx.drawImage(decal, 0, 0);
     if (b) {
-      const us = b.units.slice().sort((p, q) => (p.alive === q.alive ? p.y - q.y : p.alive ? 1 : -1));
-      for (const u of us) drawUnit(u, bt, live);
-      for (const u of us) if (u.alive) drawMarks(u, live);
+      const cov = b.cover || [];
+      ctx.globalAlpha = 0.26;
+      for (const u of b.units) drawShadow(u);
+      for (const c of cov) if (c.hp > 0) ctx.drawImage(shadowC(22), Math.round(c.x - 11), c.y - 2);
+      ctx.globalAlpha = 1;
+      items.length = 0;
+      for (const u of b.units) items.push(u);
+      for (const c of cov) items.push(c);
+      items.sort((p, q) => depthOf(p) - depthOf(q));
+      for (const it of items) { if (it.kind) drawCover(it); else drawUnit(it, tt, live); }
+      for (const u of b.units) if (!(u.fx && u.fx.die)) drawMarks(u);
     }
-    drawBullets(); drawProjs(); drawFlashes(); drawParts(); drawBombs(); drawJet();
-    if (flash > 0) { ctx.globalAlpha = flash; ctx.fillStyle = '#fff6dc'; ctx.fillRect(-4, -4, 328, 248); ctx.globalAlpha = 1; }
+    drawBullets(); drawProjs(); drawFlashes(); drawParts(); drawBombs(); drawJet(); drawPops();
+    blit();
+  }
+  // камера: в бою сама приближается к линии огня, на последнем убийстве — наезд и замедление
+  function updateCam(rdt) {
+    let tz = 1, tcx = 160;
+    if (mode !== 'spin' && battle && !jet && !bombs.length) {
+      let mn = 1e9, mx = -1e9;
+      const pass = (backToo) => {
+        for (const u of battle.units) {
+          if (u.back && !backToo) continue;
+          const d = u.fx && u.fx.die;
+          if (d && (d.landed || d.veh)) continue;
+          if (!d && !u.alive && !(u.fx && u.fx.inB)) continue;
+          const x = d && d.mode === 'fly' ? d.cx : u.x;
+          if (x < mn) mn = x;
+          if (x > mx) mx = x;
+        }
+      };
+      pass(false);
+      if (mx < mn) pass(true);
+      if (mx >= mn) { tz = clamp(330 / (mx - mn + 120), 1, 1.4); tcx = (mn + mx) / 2; }
+    }
+    if (cam.slow > 0) { cam.slow -= rdt; tz = 1.75; tcx = cam.fx; }
+    const k = 1 - Math.exp(-rdt * (cam.slow > 0 ? 7 : 1.7));
+    cam.z += (tz - cam.z) * k; cam.cx += (tcx - cam.cx) * k;
+    cam.bars += ((cam.slow > 0 ? 1 : 0) - cam.bars) * (1 - Math.exp(-rdt * 10));
+  }
+  function blit() {
+    const z = cam.z, vw = 320 / z, vh = 240 / z;
+    let vx = clamp(cam.cx - vw / 2, 0, 320 - vw), vy = 240 - vh;
+    if (shake > 0) { const m = Math.min(3, Math.ceil(shake * 8)); vx += (rnd() * 2 - 1) * m; vy += (rnd() * 2 - 1) * m * 0.6; }
+    vx = Math.round(vx * 2) / 2; vy = Math.round(vy * 2) / 2;
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.imageSmoothingEnabled = false;
+    sctx.globalAlpha = 1;
+    sctx.fillStyle = '#0b0e07'; sctx.fillRect(0, 0, 640, 480);
+    sctx.drawImage(wc, vx, vy, vw, vh, 0, 0, 640, 480);
+    if (flash > 0) { sctx.globalAlpha = Math.min(1, flash); sctx.fillStyle = '#fff6dc'; sctx.fillRect(0, 0, 640, 480); }
+    if (cam.bars > 0.01) { sctx.globalAlpha = 1; sctx.fillStyle = '#0b0e07'; const h = Math.round(cam.bars * 34); sctx.fillRect(0, 0, 640, h); sctx.fillRect(0, 480 - h, 640, h); }
+    if (fade > 0.01) { sctx.globalAlpha = fade; sctx.fillStyle = '#0b0e07'; sctx.fillRect(0, 0, 640, 480); }
+    sctx.globalAlpha = 1;
   }
 
   // ---------- раскладка ----------
@@ -913,15 +1276,18 @@
   function refreshPreview(animate) {
     const old = preview;
     preview = L.makeBattle(run && run.phase !== 'over' && run.phase !== 'won' ? run : demoRun(), { quiet: true });
-    if (!animate || !old) return;
+    if (!animate || (animate !== 'all' && !old)) return;
     const oc = {}, seen = {};
-    old.units.forEach((u) => { if (u.team === 0) { const k = u.t + ':' + u.lv; oc[k] = (oc[k] || 0) + 1; } });
+    if (animate !== 'all') old.units.forEach((u) => { if (u.team === 0) { const k = u.t + ':' + u.lv; oc[k] = (oc[k] || 0) + 1; } });
+    // подкрепление выбегает из-за левого края
     let n = 0;
-    preview.units.forEach((u) => {
-      if (u.team !== 0) return;
+    preview.units.filter((u) => u.team === 0).sort((a, c) => c.x - a.x).forEach((u) => {
       const k = u.t + ':' + u.lv;
       seen[k] = (seen[k] || 0) + 1;
-      if (seen[k] > (oc[k] || 0)) { u.spawnAt = T + n * 0.08; spawnPuff(u, n * 0.08 + 0.3, u.lv > 1); n++; }
+      if (animate !== 'all' && seen[k] <= (oc[k] || 0)) return;
+      const x0 = -14 - (n % 4) * 7;
+      fxOf(u).run = { x0, t0: FT + n * 0.07, dur: (u.x - x0) / (u.vehicle ? 125 : 105), gold: u.lv > 1 && animate !== 'all', done: false };
+      n++;
     });
   }
   function startBattle() {
@@ -929,7 +1295,7 @@
     ensureAudio();
     mode = 'battle';
     battle = L.makeBattle(run);
-    resetFx(); acc = 0; overAt = 0; aliveFoes = -1;
+    resetFx(); acc = 0; overAt = 0; aliveFoes = -1; vbt = 0; fadeTo = 0;
     el.toast.innerHTML = '';
     el.speed.hidden = false; el.speed.textContent = '×' + meta.spd;
     clearReelFx();
@@ -944,6 +1310,15 @@
     save(false);
     mode = 'result';
     el.speed.hidden = true;
+    // победители радуются; после захвата наши уходят вправо, к следующей точке
+    let i = 0;
+    for (const u of b.units) {
+      if (!u.alive) continue;
+      const F = fxOf(u);
+      if ((u.team === 0) === res.win && !u.vehicle) F.cheer = FT + (i++ % 6) * 0.06;
+      if (res.win && !res.final && u.team === 0) F.exit = FT + 0.85 + rnd() * 0.2;
+    }
+    if (res.win && !res.final) setTimeout(() => { fadeTo = 1; }, 1050);
     if (res.win) { banner(res.final ? 'ПОБЕДА!' : 'ЗАХВАЧЕНО!', 'gold', 1500); sfx('win'); haptic('notify', 'success'); }
     else { banner('ОТБИТО…', 'red', 1500); sfx('lose'); haptic('notify', 'error'); }
     renderSlot();
@@ -963,7 +1338,8 @@
     T += rdt;
     let vdt = rdt;
     if (mode === 'battle' && battle) {
-      vdt = paused ? 0 : rdt * meta.spd;
+      vdt = paused ? 0 : rdt * (cam.slow > 0 ? 0.3 : meta.spd);
+      if (hitstop > 0 && !paused) { hitstop = Math.max(0, hitstop - rdt); vdt = 0; }
       if (!battle.over) {
         acc += vdt;
         let n = 0;
@@ -976,8 +1352,12 @@
         if (battle.over) overAt = T;
         const af = battle.units.reduce((s, u) => s + (u.alive && u.team === 1 ? 1 : 0), 0);
         if (af !== aliveFoes) { aliveFoes = af; setStageTitle(); }
-      } else if (!paused && overAt && T - overAt > 0.9) { overAt = 0; endBattle(); }
+      } else if (!paused && overAt && cam.slow <= 0 && T - overAt > 0.6) { overAt = 0; endBattle(); }
     }
+    FT += vdt;
+    if (battle) vbt = battle.over ? vbt + vdt : battle.time;
+    if (!(paused && mode === 'battle')) updateCam(rdt);
+    fade += (fadeTo - fade) * (1 - Math.exp(-rdt * 6));
     updateFx(vdt);
     draw();
     requestAnimationFrame(frame);
@@ -1015,10 +1395,10 @@
   }
   function startNewRun() {
     grantMedals();
-    run = L.newRun(meta); mode = 'spin'; battle = null; busy = false;
+    run = L.newRun(meta); mode = 'spin'; battle = null; busy = false; fadeTo = 0;
     resetFx(); clearReelFx();
     run.reels.forEach((s, i) => setReel(i, s));
-    refreshPreview(false); closeModal(); renderAll(); save(false);
+    refreshPreview('all'); closeModal(); renderAll(); save(false);
     banner('ЭТАП 1', '', 1000); sfx('horn');
   }
   function abandonRun(then) {
@@ -1164,8 +1544,8 @@
     }; });
   }
   function onNewStage(r) {
-    mode = 'spin'; battle = null; resetFx();
-    refreshPreview(false); renderAll();
+    mode = 'spin'; battle = null; resetFx(); fadeTo = 0;
+    refreshPreview('all'); renderAll();
     const st = L.STAGES[run.stage];
     banner(st.boss ? 'БОСС!' : 'ЭТАП ' + (run.stage + 1), st.boss ? 'red' : '', 1100);
     sfx('horn');
@@ -1194,7 +1574,7 @@
       sfx('click');
       buyStars('Второй шанс', L.REVIVE_PRICE, '+1 жизнь и 2 спина. Один раз за забег.', () => {
         if (!L.revive(run)) { showRunEnd(); return; }
-        save(false); closeModal(); mode = 'spin'; refreshPreview(false); renderAll(); banner('ЕЩЁ РАЗ!', 'gold', 1100);
+        save(false); closeModal(); mode = 'spin'; fadeTo = 0; refreshPreview('all'); renderAll(); banner('ЕЩЁ РАЗ!', 'gold', 1100);
       }, showRunEnd);
     });
     on('#again', () => { sfx('click'); startNewRun(); });
@@ -1240,7 +1620,8 @@
 
   window.__game = {
     get run() { return run; }, get meta() { return meta; }, get mode() { return mode; }, get busy() { return busy; },
-    get battle() { return battle; }, get fx() { return { parts: parts.length, bullets: bullets.length, projs: projs.length }; },
+    get battle() { return battle; }, get fx() { return { parts: parts.length, bullets: bullets.length, projs: projs.length, pops: pops.length }; },
+    get cam() { return cam; }, get fade() { return fade; },
   };
   boot();
 })();

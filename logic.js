@@ -31,11 +31,11 @@
   const PROJ_SPEED = { rocket: 190, shell: 420 };
 
   const STAGES = [
-    { name: 'Блокпост', bg: 'town',     mult: 1.0,  enemies: [['rifle', 1, 5]] },
-    { name: 'Посёлок',  bg: 'town',     mult: 1.3,  enemies: [['rifle', 2, 4], ['rifle', 1, 4], ['mg', 2, 1], ['mg', 1, 3]] },
-    { name: 'Заправка', bg: 'industry', mult: 1.3,  enemies: [['rifle', 2, 6], ['rifle', 1, 4], ['mg', 2, 2], ['mg', 1, 1], ['rpg', 1, 3], ['sniper', 1, 2]] },
-    { name: 'Завод',    bg: 'industry', mult: 1.35, enemies: [['rifle', 3, 2], ['rifle', 2, 5], ['rifle', 1, 3], ['mg', 2, 3], ['mg', 1, 2], ['rpg', 2, 2], ['rpg', 1, 1], ['car', 2, 1], ['car', 1, 1]] },
-    { name: 'База',     bg: 'base',     mult: 1.3,  enemies: [['tank', 2, 1], ['rifle', 3, 1], ['rifle', 2, 6], ['mg', 2, 4], ['rpg', 2, 2], ['sniper', 1, 3]], boss: true },
+    { name: 'Блокпост', bg: 'town',     mult: 1.0,  cover: 2, enemies: [['rifle', 1, 5]] },
+    { name: 'Посёлок',  bg: 'town',     mult: 1.3,  cover: 3, enemies: [['rifle', 2, 4], ['rifle', 1, 4], ['mg', 2, 1], ['mg', 1, 3]] },
+    { name: 'Заправка', bg: 'industry', mult: 1.3,  cover: 3, enemies: [['rifle', 2, 6], ['rifle', 1, 4], ['mg', 2, 2], ['mg', 1, 1], ['rpg', 1, 3], ['sniper', 1, 2]] },
+    { name: 'Завод',    bg: 'industry', mult: 1.35, cover: 4, enemies: [['rifle', 3, 2], ['rifle', 2, 5], ['rifle', 1, 3], ['mg', 2, 3], ['mg', 1, 2], ['rpg', 2, 2], ['rpg', 1, 1], ['car', 2, 1], ['car', 1, 1]] },
+    { name: 'База',     bg: 'base',     mult: 1.3,  cover: 4, enemies: [['tank', 2, 1], ['rifle', 3, 1], ['rifle', 2, 6], ['mg', 2, 4], ['rpg', 2, 2], ['sniper', 1, 3]], boss: true },
   ];
 
   const PERKS = [
@@ -75,6 +75,9 @@
   const REROLL_PRICE = 5;
 
   const FIELD = { w: 320, h: 240, top: 150, bottom: 228 };
+  // Укрытия обороны: пули по бойцу за укрытием наносят долю урона, взрывы их разрушают.
+  const COVER = { k: 0.5, hp: 45 };
+  function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
   function mulberry32(a) {
     return function () {
@@ -285,7 +288,7 @@
       r: b.r, vehicle: !!b.vehicle, back: !!b.back, splash: b.splash || 0, proj: b.proj || null,
       antiArmor: b.antiArmor || 0, sniper: !!b.sniper, medic: !!b.medic,
       x: 0, y: 0, alive: true, target: null, retarget: 0,
-      shotAt: -9, hitAt: -9, deadAt: 0, moving: false, face: team === 0 ? 1 : -1,
+      shotAt: -9, hitAt: -9, deadAt: 0, moving: false, face: team === 0 ? 1 : -1, hold: false,
     };
   }
 
@@ -316,16 +319,34 @@
 
   function makeBattle(run, opts) {
     const ours = run.army.map((u) => mkUnit(u.t, u.lv, 0, run.perks));
-    const mult = STAGES[run.stage].mult || 1;
+    const st = STAGES[run.stage], mult = st.mult || 1;
     const foes = enemyList(run.stage).map((u) => {
       const e = mkUnit(u.t, u.lv, 1, {});
       e.hp *= mult; e.maxHp *= mult; e.dmg *= mult;
+      e.hold = !e.vehicle; // пехота обороняет точку, техника контратакует
       return e;
     });
     layout(ours, 0); layout(foes, 1);
+    foes.forEach((e) => { e.px = e.x; e.py = e.y; e.leash = 45; e.coverId = -1; });
+    // укрытия перед первой линией обороны, равномерно по рядам
+    const cover = [];
+    const inf = foes.filter((e) => !e.vehicle && !e.back);
+    if (inf.length && st.cover) {
+      const minX = Math.min.apply(null, inf.map((e) => e.x));
+      const col = inf.filter((e) => e.x <= minX + 6).sort((a, c) => a.y - c.y);
+      const n = Math.min(st.cover, col.length);
+      for (let i = 0; i < n; i++) {
+        const e = col[n === 1 ? Math.floor(col.length / 2) : Math.round((i * (col.length - 1)) / (n - 1))];
+        const kind = st.bg === 'industry' ? 'block' : st.bg === 'base' && i % 2 ? 'block' : 'bags';
+        cover.push({ id: i, team: 1, kind, x: Math.round(e.x - 6), y: Math.round(e.y + 3), hp: COVER.hp * mult, maxHp: COVER.hp * mult });
+        e.leash = 0; e.coverId = i;
+      }
+    }
     const bombs = [];
     for (let i = 0; i < run.air; i++) bombs.push({ at: 1.3 + i * 0.42, stage: 0, x: 0, y: 0 });
-    return { units: ours.concat(foes), time: 0, bombs, jet: false, pend: [], events: [], over: false, win: false,
+    // свой генератор у каждого штурма: перезагрузка повторяет тот же бой
+    const rng = mulberry32(hashStr(JSON.stringify(run.army) + '|' + run.stage + '|' + run.lives + '|' + run.air));
+    return { units: ours.concat(foes), cover, rng, time: 0, bombs, jet: false, pend: [], events: [], over: false, win: false,
       quiet: !!(opts && opts.quiet), shake: 0 };
   }
 
@@ -335,10 +356,28 @@
     if (!d.vehicle) return base;
     return base * (a.antiArmor ? a.antiArmor : 0.5);
   }
-  function hit(b, d, amount) {
+  function hit(b, d, amount, blast) {
     if (!d.alive) return;
     d.hp -= amount; d.hitAt = b.time;
-    if (d.hp <= 0) { d.alive = false; d.deadAt = b.time; emit(b, { k: 'die', u: d }); }
+    if (blast) emit(b, { k: 'hurt', u: d, dmg: amount, x: blast.x, y: blast.y });
+    if (d.hp <= 0) { d.alive = false; d.deadAt = b.time; emit(b, { k: 'die', u: d, blast: blast || null }); }
+  }
+  function coverFor(b, d, a) {
+    if (d.vehicle) return null;
+    for (const c of b.cover) {
+      if (c.hp <= 0 || c.team !== d.team) continue;
+      const side = d.team === 1 ? 1 : -1, behind = (d.x - c.x) * side;
+      if (behind >= 3 && behind <= 24 && Math.abs(d.y - (c.y - 2)) <= 8 && (a.x - c.x) * side < 0) return c;
+    }
+    return null;
+  }
+  function coverHit(b, c, amount) {
+    if (c.hp <= 0) return;
+    c.hp -= amount;
+    if (c.hp <= 0) {
+      c.hp = 0; emit(b, { k: 'coverdie', c });
+      for (const u of b.units) if (u.coverId === c.id) u.leash = 45;
+    } else emit(b, { k: 'coverhit', c });
   }
   function moveToward(u, t, dt) {
     const dx = t.x - u.x, dy = t.y - u.y, d = Math.hypot(dx, dy) || 1;
@@ -368,8 +407,9 @@
   function splashAt(b, x, y, radius, dmg, team, src, target) {
     for (const f of b.units) {
       if (!f.alive || f.team === team) continue;
-      if (Math.hypot(f.x - x, f.y - y) <= radius) hit(b, f, dmgTo(src, f, dmg * (f === target ? 1 : 0.6)));
+      if (Math.hypot(f.x - x, f.y - y) <= radius) hit(b, f, dmgTo(src, f, dmg * (f === target ? 1 : 0.6)), { x, y });
     }
+    for (const c of b.cover) if (c.team !== team && Math.hypot(c.x - x, (c.y - y) * 1.3) <= radius + 8) coverHit(b, c, dmg);
   }
 
   function step(b, dt) {
@@ -393,7 +433,8 @@
         emit(b, { k: 'bombfall', x: bm.x, y: bm.y, eta: 0.45 });
       } else if (bm.stage === 1 && b.time >= bm.at) {
         bm.stage = 2;
-        for (const f of b.units) if (f.alive && f.team === 1 && Math.hypot(f.x - bm.x, f.y - bm.y) < 45) hit(b, f, 70);
+        for (const f of b.units) if (f.alive && f.team === 1 && Math.hypot(f.x - bm.x, f.y - bm.y) < 45) hit(b, f, 70, { x: bm.x, y: bm.y });
+        for (const c of b.cover) if (Math.hypot(c.x - bm.x, c.y - bm.y) < 50) coverHit(b, c, 70);
         emit(b, { k: 'boom', x: bm.x, y: bm.y, r: 45, big: true });
         b.shake = 0.4;
       }
@@ -427,8 +468,9 @@
           const d = dist(u, anchor);
           if (w && d <= u.range) {
             if (u.cd <= 0) {
-              w.hp = Math.min(w.maxHp, w.hp + u.heal); u.cd = u.baseCd; u.shotAt = b.time;
-              emit(b, { k: 'heal', u, t: w });
+              const amt = Math.min(w.maxHp - w.hp, u.heal);
+              w.hp += amt; u.cd = u.baseCd; u.shotAt = b.time;
+              emit(b, { k: 'heal', u, t: w, amt });
             }
           } else if (d > 30) moveToward(u, anchor, dt);
         }
@@ -438,7 +480,15 @@
       if (!u.target || !u.target.alive || u.retarget <= 0) { u.target = pickTarget(u, foes); u.retarget = 0.6; }
       const t = u.target;
       const d = dist(u, t);
-      if (d > u.range) moveToward(u, t, dt);
+      if (d > u.range) {
+        if (!u.hold) moveToward(u, t, dt);
+        else if (u.leash > 0) {
+          // оборона: выходит навстречу, но не дальше поводка от своей позиции
+          const ox = u.x, oy = u.y;
+          moveToward(u, t, dt);
+          if (Math.hypot(u.x - u.px, u.y - u.py) > u.leash) { u.x = ox; u.y = oy; u.moving = false; }
+        }
+      }
       else if (u.cd <= 0) {
         u.cd = u.baseCd; u.shotAt = b.time;
         if (u.proj) {
@@ -447,11 +497,17 @@
             src: { antiArmor: u.antiArmor }, done: false });
           emit(b, { k: u.proj, u, t, eta });
         } else if (u.splash) {
+          emit(b, { k: 'shot', u, t, dmg: u.dmg, crit: false, cv: null });
           splashAt(b, t.x, t.y, u.splash, u.dmg, u.team, u, t);
-          emit(b, { k: 'shot', u, t });
         } else {
-          hit(b, t, dmgTo(u, t, u.dmg));
-          emit(b, { k: 'shot', u, t });
+          // крит: снайпер — в голову (и мимо укрытия), остальные реже
+          let dmg = dmgTo(u, t, u.dmg);
+          const crit = b.rng() < (u.sniper ? 0.3 : u.vehicle ? 0.06 : 0.1);
+          if (crit) dmg *= 2;
+          const cv = u.sniper && crit ? null : coverFor(b, t, u);
+          if (cv) dmg *= COVER.k;
+          emit(b, { k: 'shot', u, t, dmg, crit, cv });
+          hit(b, t, dmg);
         }
       }
     }
@@ -542,7 +598,7 @@
   }
 
   return {
-    SYMBOLS, SYMBOL_ORDER, UNITS, UNIT_NAME, STAGES, PERKS, UPGRADES, SKINS, CRATE, REROLL_PRICE, REVIVE_PRICE, FIELD,
+    SYMBOLS, SYMBOL_ORDER, COVER, UNITS, UNIT_NAME, STAGES, PERKS, UPGRADES, SKINS, CRATE, REROLL_PRICE, REVIVE_PRICE, FIELD,
     mulberry32, newMeta, upgradeLevel, upgradeCost, buyUpgrade, buySkin, equipSkin, openCrate, revive,
     newRun, odds, pityMax, holdPrice, toggleHold, spin, canReroll, reroll, buySpin,
     mergeArmy, makeBattle, step, finishBattle, choosePerk, enemyList, captured, runMedals, applyRunEnd,
