@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Слот-фронт · тест</title>
+<link rel="icon" href="data:,">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="style.css?v=3">
+</head>
+<body>
+<div id="app">
+  <div id="loading"><div class="ld-logo">СЛОТ-ФРОНТ</div><div class="ld-bar"><div id="ldfill"></div></div><div class="ld-t">загрузка…</div></div>
+  <header id="hud">
+    <button id="menubtn" class="iconbtn" aria-label="Меню"><img class="px" id="menuicon" alt=""></button>
+    <div id="stages"></div>
+    <div id="lives"></div>
+  </header>
+  <div id="fieldwrap">
+    <canvas id="field"></canvas>
+    <div id="stagetitle"></div>
+    <div id="banner"></div>
+    <button id="speed" hidden>×1</button>
+    <div id="toast"></div>
+  </div>
+  <div id="info">
+    <div class="row"><span class="lbl">ВРАГ</span><div id="enemies" class="chips"></div></div>
+    <div class="row"><span class="lbl">ТВОИ</span><div id="army" class="chips"></div></div>
+  </div>
+  <section id="slot" class="case">
+    <div class="slot-top">
+      <div class="gembar"><img class="px gem" id="gemicon" alt=""><div class="track"><div id="pityfill"></div></div></div>
+      <div class="counter"><img class="px" id="crateicon" alt=""><span id="gold">0</span></div>
+    </div>
+    <div class="hazard"></div>
+    <div class="slot-mid">
+      <div class="reelbox"><i class="ptr l"></i>
+      <div id="reels">
+        <div class="reel"><div class="strip"></div><div class="glass"></div><img class="lock px" alt=""></div>
+        <div class="reel"><div class="strip"></div><div class="glass"></div><img class="lock px" alt=""></div>
+        <div class="reel"><div class="strip"></div><div class="glass"></div><img class="lock px" alt=""></div>
+      </div><i class="ptr r"></i></div>
+      <button id="main" class="arcade off"><span id="mainT">КРУТИ</span><span id="mainN"></span></button>
+    </div>
+    <div class="hazard"></div>
+    <div id="pitytext"></div>
+    <div class="slot-bottom">
+      <button id="buyspin" class="pbtn"></button>
+      <button id="reroll" class="pbtn"></button>
+      <button id="oddsbtn" class="pbtn">ШАНСЫ</button>
+      <button id="sound" class="pbtn sq" aria-label="Звук"><img class="px" id="soundicon" alt=""></button>
+    </div>
+  </section>
+  <div id="modal" hidden><div id="modalbox" class="case"></div></div>
+</div>
+<script src="logic.js?v=3"></script>
+<script src="game.js?v=3"></script>
+</body>
+</html>
